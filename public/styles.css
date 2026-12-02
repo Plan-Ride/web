@@ -250,6 +250,15 @@ input[type="color"] { width: 32px; height: 32px; border: 0; background: none; pa
 .fc-pill { display: inline-block; margin-top: 8px; padding: 4px 12px; border-radius: 999px; background: rgb(255 255 255 / .18); font-weight: 600; font-size: 14px; }
 .fc-pill.very { background: rgb(255 255 255 / .32); }
 .fc-note { margin: 6px 0 0; font-size: 13px; opacity: .9; }
+/* 2.20.0: the platform big before boarding, a walk there, the payment warning; large text (Settings) */
+.fc-platform { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin: 12px 12px 0 0; }
+.fc-pf { background: #fff; color: var(--mood); border-radius: 12px; padding: 4px 14px; font: 700 22px/1.2 var(--display); }
+.fc-walk { display: inline-flex; align-items: center; gap: 6px; color: #fff; font-weight: 600; text-decoration: none; min-height: 44px; }
+.fc-walk:focus-visible { outline: 2px solid #fff; outline-offset: 2px; border-radius: 6px; }
+.fc-warn { margin: 8px 12px 0 0; padding: 8px 12px; border-radius: 12px; background: rgb(0 0 0 / .22); font-size: 14px; font-weight: 600; }
+.fc.large .fc-count strong { font-size: 64px; }
+.fc.large .fc-count span, .fc.large .fc-note { font-size: 18px; -webkit-line-clamp: 3; }
+.fc.large .fc-pf { font-size: 30px; }
 .fc-away { margin: 16px 0 6px; font-size: 13px; font-weight: 600; opacity: .9; }
 .fc-track { height: 34px; margin-top: 16px; padding: 0 15px; }
 .fc-away + .fc-track { margin-top: 0; }

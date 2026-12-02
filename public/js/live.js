@@ -792,6 +792,7 @@ export function startFollow(args, { replace = false } = {}) {
   leftOnBus = false;
   stopDelay = null;
   passedDelay = new Map();
+  spokenNext = -1; offRouteFixes = 0; seenAtBoardingAt = 0; wrongBusSaid = false;
   follow = {
     ref, boardingPlatformIds, alightOrder, detail, nextLegs, toStop, arrives, leaves, leavesAt, fromStop: args.fromStop || '',
     // New random id per bus, so reports can't be linked across trips. (randomUUID is missing on older iOS.)
@@ -803,6 +804,12 @@ export function startFollow(args, { replace = false } = {}) {
   followTick();
   live.onChange();
 }
+
+/** 2.20.0: the price and payment warning the planner showed for a journey's first bus, kept for the card before boarding. */
+export function setPlannedFare(line, fare) {
+  store.set('plannedFare', fare?.price || fare?.warning ? { line, price: fare.price || '', warning: fare.warning || '' } : null);
+}
+const plannedFare = (line) => { const f = store.get('plannedFare', null); return f && f.line === line ? f : null; };
 
 /** The followed bus's line ("" when none): the ticket shown switches by it. */
 export const followedLine = () => follow?.ref?.line || '';
@@ -896,6 +903,7 @@ async function followTick() {
       return stopFollow();
     }
     updateLocation(p);
+    speakStops(p);
     sendEta();
   }
   renderAllFollowSlots();
@@ -906,6 +914,35 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { clearTimeout(followTimer); stopGeo(); } else if (follow) followTick();
 });
 setInterval(() => { if (follow && !document.hidden) renderAllFollowSlots(); }, 5000); // smooth bus movement
+
+// ---- 2.20.0: each next stop said aloud on board (only while the app is open: a web page can't speak in the background).
+let spokenNext = -1;
+function speakStops(p) {
+  if (!p.onBoard || !store.get('spokenStops', false) || !('speechSynthesis' in window)) return;
+  const name = p.nextStopName;
+  if (!name || p.nextIndex === spokenNext) return;
+  spokenNext = p.nextIndex;
+  const u = new SpeechSynthesisUtterance(t(p.nextIndex === p.alightIndex ? 'spoken_get_off' : 'spoken_next', name));
+  u.lang = lang() === 'sk' ? 'sk-SK' : 'en-GB';
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+  log('I', 'follow220', `spoken: stop ${p.nextIndex} (alight ${p.alightIndex})`);
+}
+
+// ---- 2.20.0: "Am I on the right bus?" Just after standing at the stop, the phone drives away far from this line's route.
+const WRONG_BUS_MPS = 6, WRONG_BUS_M = 500, WRONG_BUS_FIXES = 4;
+let offRouteFixes = 0, seenAtBoardingAt = 0, wrongBusSaid = false;
+function checkWrongBus(coords, stops) {
+  const fast = coords.speed != null && coords.speed >= WRONG_BUS_MPS;
+  const far = fast && !snapToRoute(coords.latitude, coords.longitude, stops.map((s) => (s.lat != null ? [s.lat, s.lon] : null)), WRONG_BUS_M, null, riderRoads(follow.detail));
+  offRouteFixes = far ? offRouteFixes + 1 : 0;
+  if (offRouteFixes) log('I', 'follow220', `wrong bus? ${offRouteFixes} fixes far off the route at ${coords.speed.toFixed(1)} m/s, at the stop ${seenAtBoardingAt ? Math.round((Date.now() - seenAtBoardingAt) / 1000) + ' s ago' : 'never'}`);
+  if (wrongBusSaid || offRouteFixes < WRONG_BUS_FIXES || !seenAtBoardingAt || Date.now() - seenAtBoardingAt > 30 * 60000) return;
+  wrongBusSaid = true;
+  const line = follow.ref.line;
+  toast(`${t('wrong_bus_title', line)} ${t('wrong_bus_body', line)}`);
+  navigator.serviceWorker?.ready.then((reg) => reg.showNotification(t('wrong_bus_title', line), { body: t('wrong_bus_body', line), tag: 'wrong_bus', icon: '/icons/icon-192.png' })).catch(() => {});
+}
 
 // ---- catch estimate: location only while waiting, only while visible, never sent.
 
@@ -1049,6 +1086,9 @@ function onRiderFix(pos) {
   if (!d?.stops?.length || d.stops.every((s) => s.lat == null)) return; // coordinates not loaded yet
   if (pos.coords.accuracy > 50) return;
   const p = tripProgress(effectiveDetail(follow), follow);
+  const bs = d.stops[p.boardingIndex ?? 0];
+  if (!p.onBoard && bs?.lat != null && distanceMeters(pos.coords.latitude, pos.coords.longitude, bs.lat, bs.lon) <= NEAR_STOP_M) seenAtBoardingAt = Date.now();
+  checkWrongBus(pos.coords, d.stops);
   const hit = snapToRoute(pos.coords.latitude, pos.coords.longitude, d.stops.map((s) => (s.lat != null ? [s.lat, s.lon] : null)), RIDER_GPS_MAX_M, p.position, riderRoads(d));
   if (!hit) return;
   const moving = pos.coords.speed != null ? pos.coords.speed >= MOVING_MPS : lastRiderIndex >= 0 && hit.index > lastRiderIndex + 0.05;
@@ -1282,7 +1322,7 @@ function followCardHtml() {
   const pill = d.positionSource === 'timetable' && d.history && store.get('predictShift', true) ? historyText(d).split(' (')[0]
     : d.positionSource === 'timetable' && f.ref.scheduleUrl ? t('schedule_only') : delayInfo(d.delaySeconds)?.text;
   const very = (d.delaySeconds || 0) >= 300;
-  return `<section class="follow fc" aria-live="polite">
+  return `<section class="follow fc${store.get('largeFollow', false) ? ' large' : ''}" aria-live="polite">
     <div class="fc-head"><span class="fc-live${live ? ' on' : ''}"><i></i>${esc(t(live ? 'follow_live' : 'follow_timetable'))}</span>
       ${config.hub ? `<button class="fc-icon" data-eta aria-label="${esc(t(f.eta ? 'eta_sharing' : 'eta_share'))}">${SHARE_SVG}</button>` : ''}
       <button class="fc-icon" data-stop aria-label="${esc(t('unfollow'))}">${CLOSE_SVG}</button></div>
@@ -1292,6 +1332,7 @@ function followCardHtml() {
     ${source ? `<p class="fc-note">${esc(source)}</p>` : ''}
     ${f.offlineSince ? `<p class="fc-note">${esc(t('p2p_offline', Math.max(0, Math.round((Date.now() - f.offlineSince) / 60000))))}</p>` : ''}
     ${away > 0 ? `<p class="fc-away">${esc(t(away === 1 ? 'follow_stops_away_1' : away < 5 ? 'follow_stops_away_few' : 'follow_stops_away', away))}</p>` : ''}
+    ${!p.onBoard ? boardingHtml(d, p) : ''}
     ${fcTrack(d, p, live)}
     <div class="fc-ends"><span>${esc(p.boardingStopName || d.stops[start]?.name || '')}</span><span>${esc(p.alightStopName || d.destination)}</span></div>
     ${catchLine(d, p)}
@@ -1305,6 +1346,22 @@ function followCardHtml() {
     ${crowdHtml(d, p)}
     <label class="fc-push"><input type="checkbox" data-push ${f.pushId ? 'checked' : ''}> ${t('follow_push')}</label>
     ${othersHtml()}</section>`;
+}
+
+/** 2.20.0: before boarding, the platform big with a walk there, and the planner's price and payment warning. */
+function boardingHtml(d, p) {
+  const stop = d.stops[p.boardingIndex ?? -1];
+  const platform = (stop?.platform || '').trim();
+  const fare = plannedFare(follow.ref.line);
+  if (platform && follow.loggedPlatform !== `${p.boardingIndex}|${platform}`) {
+    follow.loggedPlatform = `${p.boardingIndex}|${platform}`;
+    log('I', 'follow220', `platform at ${p.boardingStopName} (stop ${p.boardingIndex}): ${platform}`);
+  }
+  const walk = stop?.lat != null
+    ? `<a class="fc-walk" href="https://www.google.com/maps/dir/?api=1&destination=${stop.lat},${stop.lon}&travelmode=walking" target="_blank" rel="noopener">${WALK_SVG}${esc(t('follow_walk_there'))}</a>` : '';
+  return `${platform ? `<div class="fc-platform"><span class="fc-pf">${esc(t('platform', platform))}</span>${walk}</div>` : ''}
+    ${fare?.price ? `<p class="fc-note">${esc(t('ticket_price', fare.price))}</p>` : ''}
+    ${fare?.warning ? `<p class="fc-warn">${esc(fare.warning)} ${esc(t('ticket_buy_single'))}</p>` : ''}`;
 }
 
 /** Your part of the line as on Android: a dot per stop, your two stops bigger, the ridden part bright and the bus on it. */

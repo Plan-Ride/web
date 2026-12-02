@@ -2,7 +2,7 @@
 import { t, lang } from './i18n.js';
 import { $, esc, apiJson, store, toast, clock, money, kindIcon, kindPlate } from './core.js';
 import { readableStop, lineNumber, nextRideDeparture, localToEpoch, WORKDAYS, EVERY_DAY, plannerLeg, lineKind } from './logic.js';
-import { openScheduledTrip, startJourney, isFollowed, cityRides } from './live.js';
+import { openScheduledTrip, startJourney, isFollowed, cityRides, setPlannedFare } from './live.js';
 import { parseTariffs, journeyCost, fareCategory, heldTicket } from './fares.js';
 import { rides, saveRides, rideDayText } from './rides.js';
 import { openSubmit } from './submit.js';
@@ -238,8 +238,10 @@ function bind(el) {
     const journey = e.target.closest('[data-journey]');
     if (journey) {
       // Every bus of the connection, one after another: get-off alert, then the next bus.
-      const legs = p.results[Number(journey.dataset.journey)].segments.filter((s) => s.routeUrl)
-        .map(plannerLeg);
+      const conn = p.results[Number(journey.dataset.journey)];
+      const legs = conn.segments.filter((s) => s.routeUrl).map(plannerLeg);
+      // 2.20.0: the journey's price and payment warning, shown before boarding its first bus.
+      if (legs.length) setPlannedFare(legs[0].ref.line, fareNote(conn));
       startJourney(legs);
       toast(t('journey_started'));
       return renderBody();
@@ -247,6 +249,8 @@ function bind(el) {
     const trip = e.target.closest('[data-trip]');
     if (trip) {
       const [ci, si] = trip.dataset.trip.split(':').map(Number);
+      // 2.20.0: a first bus followed from here gets the journey's price and warning before boarding.
+      if (si === 0) setPlannedFare(plannerLeg(p.results[ci].segments[0]).ref.line, fareNote(p.results[ci]));
       return openScheduledTrip(p.results[ci].segments[si]);
     }
     const stop = e.target.closest('[data-stop]');

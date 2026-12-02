@@ -1434,6 +1434,7 @@ function communitySettings(body) {
   body.innerHTML = `<p class="hint">${t('privacy_community_body')}</p>
     <ul class="list">${MODES.map(([value, title, hint]) => `<li><label class="row"><span class="row-text"><span class="row-title">${t(title)}</span><span class="row-sub">${t(hint)}</span></span><input type="radio" name="community-mode" value="${value}" ${mode === value ? 'checked' : ''}></label></li>`).join('')}</ul>
     <ul class="list">${switchRow('predict', t('predict_switch'), t('predict_switch_hint'), store.get('predictShift', true))}</ul>
+    <ul class="list">${'speechSynthesis' in window ? switchRow('spoken', t('spoken_stops_switch'), t('spoken_stops_hint'), store.get('spokenStops', false)) : ''}${switchRow('large-follow', t('large_follow_switch'), t('large_follow_hint'), store.get('largeFollow', false))}</ul>
     <p class="hint">${t('privacy_catch_body')}</p>
     <ul class="list">${switchRow('catch-on', t('catch_switch'), '', catchOn)}${switchRow('catch-car', t('catch_car_switch'), t('catch_car_hint'), store.get('catchCar', false))}${switchRow('catch-tt', t('catch_timetable'), t('catch_timetable_hint'), store.get('catchTimetable', false), !catchOn)}</ul>`;
   body.onchange = (e) => {
@@ -1449,6 +1450,8 @@ function communitySettings(body) {
     if (e.target.id === 'catch-tt') store.set('catchTimetable', e.target.checked);
     if (e.target.id === 'catch-car') store.set('catchCar', e.target.checked);
     if (e.target.id === 'predict') store.set('predictShift', e.target.checked);
+    if (e.target.id === 'spoken') store.set('spokenStops', e.target.checked);
+    if (e.target.id === 'large-follow') store.set('largeFollow', e.target.checked);
   };
 }
 
