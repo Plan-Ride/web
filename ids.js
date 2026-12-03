@@ -68,15 +68,65 @@ async function page(jar, path) {
   return html;
 }
 
-/** Credit, identifiers, tickets and top-ups; the name only while [knownName] is empty (its page is heavy). */
-export async function idsAccount(jar, knownName = '') {
+/**
+ * Credit, identifiers, tickets and top-ups; the name only while [knownName] is empty (its page is heavy).
+ * [known]: the tickets bought in the bus read before in this session and when (the shop lists them a week at a time).
+ */
+export async function idsAccount(jar, knownName = '', known = { busTickets: [], busTicketsReadMs: 0 }) {
   const credit = await page(jar, 'praca-s-kreditom');
-  const [identifiers, tickets, name] = await Promise.all([
+  const [identifiers, ticketsPage, name] = await Promise.all([
     page(jar, 'moje-identifikatory').then(parseIdentifiers),
-    page(jar, 'moje-listky').then(parseTickets),
+    page(jar, 'moje-listky'),
     knownName ? Promise.resolve(knownName) : page(jar, 'moj-ucet').then(parseName),
   ]);
-  return { name, credit: parseCredit(credit), creditNote: parseCreditNote(credit), identifiers, tickets, topUps: parseTopUps(credit) };
+  const now = Date.now();
+  // a failed read keeps what was known and tries the same weeks next time
+  const got = await busTickets(jar, ticketsPage, known.busTicketsReadMs, now).catch(() => null);
+  const seen = new Set();
+  const bus = got && [...got, ...known.busTickets].filter((t) => !seen.has(t.id) && seen.add(t.id))
+    .sort((a, b) => b.validFromMs - a.validFromMs).slice(0, 500);
+  return {
+    name, credit: parseCredit(credit), creditNote: parseCreditNote(credit), identifiers, tickets: parseTickets(ticketsPage), topUps: parseTopUps(credit),
+    busTickets: bus || known.busTickets, busTicketsReadMs: bus ? now : known.busTicketsReadMs,
+  };
+}
+
+const BUS_WEEKS_FIRST = 8;
+const WEEK_MS = 7 * 86400000;
+
+/** Monday 00:00 in Slovakia of the week holding [ms]. */
+function mondayOf(ms) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Bratislava', year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short' })
+    .formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  const back = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(p.weekday);
+  const d = new Date(Date.UTC(+p.year, +p.month - 1, +p.day - back));
+  return skMs(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+}
+
+/** Tickets bought in the bus on every active card, from the week of [lastReadMs] (or 8 weeks back) to this one. */
+async function busTickets(jar, ticketsPage, lastReadMs, now) {
+  const thisWeek = mondayOf(now);
+  const weeks = lastReadMs > 0 ? Math.min(BUS_WEEKS_FIRST, Math.max(1, Math.round((thisWeek - mondayOf(lastReadMs)) / WEEK_MS) + 1)) : BUS_WEEKS_FIRST;
+  const out = [];
+  for (const card of parseBusTicketCards(ticketsPage)) {
+    for (let back = 0; back < weeks; back++) {
+      // the Monday back weeks ago (a week across a clock change is 1 h off, so take that week's own Monday)
+      const weekStart = mondayOf(thisWeek - back * WEEK_MS + 12 * 3600000);
+      const res = await fetch(BASE + 'moje-listky', {
+        method: 'POST',
+        headers: {
+          'User-Agent': USER_AGENT, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Cookie: jar.header(),
+        },
+        body: new URLSearchParams({ ajax: '1', action: 'singleUseTicketsShow', loaded_at: new Date(now).toISOString(), week_start: new Date(weekStart).toISOString(), token_dzc_id: card }),
+        signal: AbortSignal.timeout(20000),
+      });
+      jar.store(res.headers.getSetCookie?.());
+      const html = await res.text();
+      if (!res.ok || !html.includes('single-use-previous')) throw new HttpError(502, 'IDS BBSK in-bus tickets not read');
+      out.push(...parseBusTickets(html));
+    }
+  }
+  return out;
 }
 
 /** The virtual card's static QR code as a data URL: the shop answers with the picture, or a page showing it. */
@@ -176,6 +226,36 @@ export function parseTickets(html) {
   }).filter(Boolean);
 }
 
+/** The cards in the in-bus tickets dialog (token_dzc_id), without the inactive ones. */
+export function parseBusTicketCards(html) {
+  const select = /id="single-use-tickets-token"[\s\S]*?<\/select>/.exec(html)?.[0] || '';
+  return [...select.matchAll(/<option value="(\d+)"[^>]*>([\s\S]*?)<\/option>/g)].filter((m) => !m[2].includes('INACTIVE')).map((m) => m[1]);
+}
+
+/** One week of tickets bought in the bus (the answer to singleUseTicketsShow). */
+export function parseBusTickets(html) {
+  const body = /id="ticket-list"[\s\S]*?<tbody>([\s\S]*?)<\/tbody>/.exec(html)?.[1];
+  if (!body) return [];
+  const when = (cell) => {
+    const m = /(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})\s+(\d{1,2}):(\d{2})/.exec(text(cell));
+    return m ? skMs(+m[3], +m[2], +m[1], +m[4], +m[5]) : 0;
+  };
+  return [...body.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map((tr) => {
+    const cells = [...tr[1].matchAll(/<td>([\s\S]*?)<\/td>/g)].map((m) => m[1]);
+    const id = /name="singleUseInvoiceSingle"\s*value="(\d+)"/.exec(tr[0])?.[1];
+    if (cells.length < 5 || !id) return null;
+    const zone = (label) => text(new RegExp(`${label} zony:\\s*([\\s\\S]*?)<\\/div>`).exec(cells[0])?.[1] || '');
+    const card = text(cells[3]);
+    // "0.9 €", "1.98 €" (a dot here, unlike the other pages)
+    const price = /(\d+)(?:[.,](\d{1,2}))?\s*€/.exec(text(cells[4]));
+    return {
+      id, name: text(/<strong>([\s\S]*?)<\/strong>/.exec(cells[0])?.[1] || ''), fromZone: zone('zo'), toZone: zone('do'),
+      validFromMs: when(cells[1]), validToMs: when(cells[2]), card: card.split(' Platené')[0].replace(' )', ')'),
+      paidByCredit: card.includes('kreditom'), cents: price ? Number(price[1]) * 100 + Number((price[2] || '').padEnd(2, '0')) : null,
+    };
+  }).filter(Boolean);
+}
+
 export function parseTopUps(html) {
   return rows(html, 'my-credit__table-row').map((row) => {
     const cells = [...row.matchAll(/<td class="my-credit__table-column">([\s\S]*?)(?=<td|<\/tr|$)/g)].map((m) => text(m[1]));
@@ -206,5 +286,13 @@ export function idsHistory(account) {
     amountText: u.amountCents == null ? '' : `+${(u.amountCents / 100).toFixed(2).replace('.', ',')} €`, amountCents: u.amountCents,
     isTopUp: true, stopName: '', wallet: 'ids',
   }));
-  return [...bought, ...credit].sort((a, b) => b.timestampMs - a.timestampMs);
+  // A ticket bought in the bus is a ride; the row shows its route, the zone got on in counts as where the rider boards.
+  const zoneName = (z) => (z.includes(' - ') ? z.slice(z.indexOf(' - ') + 3) : z).trim();
+  const rides = (account.busTickets || []).map((t) => ({
+    id: `ids-b-${t.id}`, sourceType: 'TICKET', timestampMs: t.validFromMs,
+    title: `${t.name.split(', ').at(-1)}: ${zoneName(t.fromZone)} – ${zoneName(t.toZone)}`, subtitle: t.card,
+    amountText: t.cents == null ? '' : `-${(t.cents / 100).toFixed(2).replace('.', ',')} €`, amountCents: t.cents == null ? null : -t.cents,
+    isTopUp: false, stopName: zoneName(t.fromZone), wallet: 'ids',
+  }));
+  return [...bought, ...rides, ...credit].sort((a, b) => b.timestampMs - a.timestampMs);
 }

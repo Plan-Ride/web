@@ -711,7 +711,7 @@ app.post('/api/ids/login', async (req, res) => {
     const jar = await idsLogin(String(email), String(password));
     const account = await idsAccount(jar);
     const id = crypto.randomBytes(24).toString('hex');
-    idsSessions.set(id, { jar, name: account.name, createdAt: Date.now() });
+    idsSessions.set(id, { jar, name: account.name, createdAt: Date.now(), busTickets: account.busTickets, busTicketsReadMs: account.busTicketsReadMs });
     res.json({ success: true, sessionId: id, account, history: idsHistory(account) });
   } catch (err) {
     sendError(res, err);
@@ -722,7 +722,8 @@ app.post('/api/ids/account', async (req, res) => {
   try {
     const session = idsSession(req.body?.sessionId);
     if (!session) return res.status(401).json({ success: false, error: 'Session expired' });
-    const account = await idsAccount(session.jar, session.name);
+    const account = await idsAccount(session.jar, session.name, session);
+    Object.assign(session, { busTickets: account.busTickets, busTicketsReadMs: account.busTicketsReadMs });
     res.json({ success: true, account, history: idsHistory(account) });
   } catch (err) {
     if (err.status === 401) idsSessions.delete(req.body?.sessionId);

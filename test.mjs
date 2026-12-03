@@ -185,6 +185,18 @@ console.log('ok');
     <td><div class="my-tokens__msg-success"> Platn&yacute; </div></td></tr>`);
   assert.ok(card.hasProducts && card.valid && card.alias === 'NFC Karta');
   assert.equal(ids.parseCredit('<div class="my-credit__credit-amount">\n 0,15\n</div>'), 0.15);
+  // tickets bought in the bus (3 Dec 2026, trimmed, made-up card)
+  assert.deepEqual(ids.parseBusTicketCards(`<select id="single-use-tickets-token"> <option value="829"> 012345..... - ISIC - ACTIVE </option>
+    <option value="30932"> 440577****0000 - Tatra Banka - INACTIVE </option> </select>`), ['829']);
+  const [bus] = ids.parseBusTickets(`<button class="single-use-previous"></button><table id="ticket-list"><thead><tr><th>L</th></tr></thead><tbody>
+    <tr> <td> <div><strong> Zľavnené cestovné, žiak a študent 18-26 r., IDS 1Relácia </strong> </div> <div>zo zony: 380 - Hrušov</div> <div>do zony: 145 - Šahy</div> </td>
+    <td> <span class="nowrap">19. 8. 2024</span> <span class="nowrap">13:49</span> </td> <td> <span class="nowrap">19. 8. 2024</span> <span class="nowrap">16:49</span> </td>
+    <td> <strong>Nosič č. 1</strong> <span class="cardPan"> (012345..... ) </span> <br><em>(ISIC)</em><br> <div class="label label-info">Platen&eacute; kreditom</div> </td>
+    <td> <div > 0.9 € </div> </td> <td> <button type="submit" name="singleUseInvoiceSingle" value="6287070" > doklad </button> </td> </tr></tbody></table>`);
+  assert.deepEqual([bus.id, bus.fromZone, bus.toZone, bus.cents, bus.paidByCredit, bus.card], ['6287070', '380 - Hrušov', '145 - Šahy', 90, true, 'Nosič č. 1 (012345.....) (ISIC)']);
+  assert.equal(bus.validFromMs, ids.skMs(2024, 8, 19, 13, 49));
+  const [ride] = ids.idsHistory({ busTickets: [bus] });
+  assert.deepEqual([ride.sourceType, ride.title, ride.stopName, ride.amountCents], ['TICKET', 'IDS 1Relácia: Hrušov – Šahy', 'Hrušov', -90]);
   console.log('ok 2.13: tickets by bus, IDS BBSK pages');
 }
 
