@@ -2,7 +2,7 @@
 //  - sadzv.qrbus.me live data (stops, departure boards, trips, vehicles)
 //  - emhub timetables (stop suggestions, connections, other carriers, trip stop lists)
 // All times the browser gets are epoch ms; Slovak wall-clock conversion happens here.
-import { readableStop, tripProgress, snapToRoute, delayAt, BUS_GPS_MAX_M, GPS_FRESH_MS, localToEpoch, todayLocal, addDays, isoDate } from './public/js/logic.js';
+import { readableStop, tripProgress, snapToRoute, delayAt, arrivals, BUS_GPS_MAX_M, GPS_FRESH_MS, localToEpoch, todayLocal, addDays, isoDate } from './public/js/logic.js';
 
 export { localToEpoch, todayLocal };
 
@@ -161,7 +161,7 @@ async function placeBus(trip, busPosition, fromSadzv) {
   const expected = tripProgress(placed, { boardingPlatformIds: [], alightOrder: null }).position;
   const hit = snapToRoute(busPosition[0], busPosition[1], placed.stops.map((s) => (s.lat != null ? [s.lat, s.lon] : null)), BUS_GPS_MAX_M, expected);
   if (!hit) return placed; // the feed sometimes pairs a position with the wrong trip
-  return { ...placed, delaySeconds: delayAt(hit.index, placed.stops.map((s) => s.scheduledMs)), positionSource: 'busGps' };
+  return { ...placed, delaySeconds: delayAt(hit.index, placed.stops.map((s) => s.scheduledMs), Date.now(), arrivals(placed.stops)), positionSource: 'busGps' };
 }
 
 /**
@@ -183,6 +183,7 @@ export function onTripDay(stops, serviceDate, now = Date.now()) {
     const t = tod(s.scheduledMs);
     if (last >= 0 && t < last - 6 * 3600) base = startOf(addDays(todayLocal(base + 43200000), 1)); // past midnight
     last = t;
+    if (s.arrivalMs > 0) s.arrivalMs += base + t * 1000 - s.scheduledMs; // EM-0148: keeps its distance from the departure
     s.scheduledMs = base + t * 1000;
   }
   return stops;
@@ -415,7 +416,7 @@ export async function getLiveTrip(ref) {
 export function hubTrip(json, ref, from, to) {
   const goesOn = new Map((json.continues || []).map((x) => [x.seq, x.line])); // 2.17.2: from here the bus goes on as this line
   const stops = (json.stops || []).map((s, i) => ({
-    name: s.name, platformId: i + 1, order: i + 1, scheduledMs: i === to ? s.arrival : s.departure, actualMs: null,
+    name: s.name, platformId: i + 1, order: i + 1, scheduledMs: i === to ? s.arrival : s.departure, arrivalMs: s.arrival || 0, actualMs: null,
     platform: s.platform || '', lat: s.lat ?? null, lon: s.lon ?? null, goesOnAs: goesOn.get(i) || null,
     livePlatformId: s.platformId || 0, // city buses: SAD Zvolen's platform, to take its live times (EM-0090)
   }));

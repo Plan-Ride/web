@@ -3,7 +3,7 @@ import { t, lang, loadingHtml } from './i18n.js';
 import { $, $$, esc, api, apiJson, store, config, clock, countdown, delayChip, delayInfo, plate, kindIcon, kindPlate, toast, openSheet, openPage, closeOverlay, log } from './core.js';
 import { openSubmit } from './submit.js';
 import { cityTown } from './fares.js';
-import { plateLine, scheduledAt, tripProgress, usualNow, catchEstimate, communityKey, distanceMeters, readableStop, lineNumber, snapToRoute, referenceAt, delayAt, nextCheckMs, stopPassDetector, earliestBoardingMs, LIVE_GPS_BEFORE_MS, RIDER_GPS_MAX_M, plannerLeg, localToEpoch, todayLocal, lineKind } from './logic.js';
+import { plateLine, scheduledAt, tripProgress, usualNow, catchEstimate, communityKey, distanceMeters, readableStop, lineNumber, snapToRoute, referenceAt, delayAt, arrivals, nextCheckMs, stopPassDetector, earliestBoardingMs, LIVE_GPS_BEFORE_MS, RIDER_GPS_MAX_M, plannerLeg, localToEpoch, todayLocal, lineKind } from './logic.js';
 
 /** Helping with bus positions: 'off' | 'buttons' | 'auto' (earlier versions had an on/off switch). */
 export const communityMode = () => store.get('communityMode', store.get('communityOn', false) ? 'buttons' : 'off');
@@ -1096,6 +1096,7 @@ function onRiderFix(pos) {
   const boarding = p.boardingIndex ?? 0;
   const now = Date.now();
   const scheduled = d.stops.map((s) => s.scheduledMs);
+  const arriving = arrivals(d.stops);
   const send = (stopIndex, scheduledMs, kind = 'gps') => {
     lastRiderReportAt = now;
     api('/api/hub/report', { tripKey: d.communityKey, line: follow.ref.line, stopIndex, stopName: d.stops[stopIndex].name,
@@ -1126,11 +1127,11 @@ function onRiderFix(pos) {
   // minutes to the next stop went up and down with every fix. The delay at the last stop stays, unless the bus is
   // clearly (a minute) later than that.
   // EM-0130: between stops (not at one) against where the timetable has the bus there: it isn't waiting for a departure.
-  const between = atStop ? delayAt(hit.index, scheduled, now) : Math.round((now - scheduledAt(hit.index, scheduled)) / 1000);
+  const between = atStop ? delayAt(hit.index, scheduled, now, arriving) : Math.round((now - scheduledAt(hit.index, scheduled, arriving)) / 1000);
   follow.localDelay = { seconds: stopDelay != null && between - stopDelay < 60 ? stopDelay : between, at: now, fromGps: true };
   renderAllFollowSlots();
   if (now - lastRiderReportAt < 15000) return; // between stops: every 15 s
-  send(Math.min(Math.floor(hit.index), d.stops.length - 1), atStop ? referenceAt(hit.index, scheduled, now) : scheduledAt(hit.index, scheduled));
+  send(Math.min(Math.floor(hit.index), d.stops.length - 1), atStop ? referenceAt(hit.index, scheduled, now, arriving) : scheduledAt(hit.index, scheduled, arriving));
 }
 
 function catchLine(d, p) {

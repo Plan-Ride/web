@@ -141,25 +141,31 @@ export function snapToRoute(lat, lon, coords, maxMeters, expectedIndex = null, r
   return best ? { index: best.index, meters: best.meters } : null;
 }
 
-export function scheduledAt(index, scheduledMs) {
+// EM-0148: from leaving stop i to reaching stop i + 1 ([arrivalMs] where the bus waits at a stop: arrives 06:53, leaves 07:00).
+export const arriveMs = (s) => (s.arrivalMs > 0 && s.arrivalMs < s.scheduledMs ? s.arrivalMs : s.scheduledMs);
+export const arrivals = (stops) => stops.map(arriveMs);
+
+export function scheduledAt(index, scheduledMs, arrivalMs = scheduledMs) {
   if (!scheduledMs.length) return 0;
   const i = Math.min(Math.max(Math.floor(index), 0), scheduledMs.length - 1);
   if (i === scheduledMs.length - 1) return scheduledMs[i];
   const frac = Math.min(1, Math.max(0, index - i));
-  return scheduledMs[i] + Math.round((scheduledMs[i + 1] - scheduledMs[i]) * frac);
+  const a = arrivalMs[i + 1];
+  const reach = a >= scheduledMs[i] && a <= scheduledMs[i + 1] ? a : scheduledMs[i + 1];
+  return scheduledMs[i] + Math.round((reach - scheduledMs[i]) * frac);
 }
 
 // Timetable times are departures: behind them the bus is late, but it is early only once it
 // has left a stop before that stop's time (a bus waiting at a stop early just waits).
-export function referenceAt(index, scheduledMs, now = Date.now()) {
-  const at = scheduledAt(index, scheduledMs);
+export function referenceAt(index, scheduledMs, now = Date.now(), arrivalMs = scheduledMs) {
+  const at = scheduledAt(index, scheduledMs, arrivalMs);
   if (now >= at || !scheduledMs.length) return at;
   const left = Math.floor(index - 0.1); // a little past a stop still counts as at it
   if (left < 0) return now;
   return Math.max(now, scheduledMs[Math.min(left, scheduledMs.length - 1)]);
 }
 
-export const delayAt = (index, scheduledMs, now = Date.now()) => Math.trunc((now - referenceAt(index, scheduledMs, now)) / 1000);
+export const delayAt = (index, scheduledMs, now = Date.now(), arrivalMs = scheduledMs) => Math.trunc((now - referenceAt(index, scheduledMs, now, arrivalMs)) / 1000);
 
 export function distanceMeters(lat1, lon1, lat2, lon2) {
   const rad = Math.PI / 180;
@@ -193,6 +199,8 @@ export const delayAtStop = (detail, i) => (detail.positionSource === 'history' &
 export function tripProgress(detail, trip, now = Date.now()) {
   const stops = detail.stops;
   const expected = stops.map((s, i) => s.actualMs ?? s.scheduledMs + delayAtStop(detail, i) * 1000);
+  // EM-0148: when the bus gets to each stop (differs where it waits there).
+  const reach = stops.map((s, i) => (s.actualMs != null || arriveMs(s) === s.scheduledMs ? expected[i] : arriveMs(s) + delayAtStop(detail, i) * 1000));
   let nextIndex = stops.findIndex((s, i) => s.actualMs == null && expected[i] >= now - 30000);
   if (nextIndex < 0) nextIndex = stops.length;
   let boardingIndex = stops.findIndex((s) => (trip.boardingPlatformIds || []).includes(s.platformId));
@@ -207,16 +215,16 @@ export function tripProgress(detail, trip, now = Date.now()) {
   else if (nextIndex >= stops.length) position = stops.length - 1;
   else {
     const from = expected[nextIndex - 1];
-    const to = expected[nextIndex];
+    const to = reach[nextIndex];
     const fraction = to > from ? Math.min(1, Math.max(0, (now - from) / (to - from))) : 0;
     position = nextIndex - 1 + fraction;
   }
   const boardingMs = boardingIndex != null ? expected[boardingIndex] : 0;
   // EM-0059: from a minute before the bus is due at a stop, that stop is "now" and the one after it "next" (only the
   // names; alerts keep going by nextIndex). Before, the stop before stayed "now" until the bus had left.
-  const atIndex = nextIndex < stops.length && now >= expected[nextIndex] - 60000 ? nextIndex : null;
+  const atIndex = nextIndex < stops.length && now >= reach[nextIndex] - 60000 ? nextIndex : null;
   const shownNext = atIndex != null ? atIndex + 1 : nextIndex;
-  const nextMs = expected[shownNext] ?? expected[expected.length - 1] ?? now;
+  const nextMs = reach[shownNext] ?? reach[reach.length - 1] ?? now;
   return {
     onBoard,
     finished: nextIndex > endIndex,

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { tripProgress, usualAt, usualNow, catchEstimate, communityKey, lineNumber, historyInsights, historyToCsv, snapToRoute, delayAt, nextCheckMs, stopPassDetector, nextRideDeparture, pickRideConnection, earliestBoardingMs, WORKDAYS, BUS_GPS_MAX_M, RIDER_GPS_MAX_M } from './public/js/logic.js';
 import { hubTrip, tripUrl, parseTripUrl, localToEpoch, rainOrder } from './transit.js';
-import { plannerLeg } from './public/js/logic.js';
+import { plannerLeg, scheduledAt } from './public/js/logic.js';
 
 const T0 = Date.UTC(2026, 8, 24, 10, 0);
 const stops = [0, 5, 10, 15].map((m, i) => ({ name: `S${i}`, platformId: i + 1, order: i + 1, scheduledMs: T0 + m * 60000, actualMs: null }));
@@ -293,4 +293,15 @@ console.log('ok');
   const on = snapToRoute(48.735, 19.1427, hop, RIDER_GPS_MAX_M, null, road);
   assert.ok(Math.abs(on.index - 0.5) < 0.03 && on.meters < 1);
   console.log('ok EM-0126 web: rider GPS follows the road between stops');
+}
+
+{
+  // EM-0148: 60101 leaves Zvolen, nákl.st. at 06:50 (0), reaches Kozáčeka Centrum 06:53 (180 s), leaves 07:00 (600 s).
+  const dep = [0, 600000], arr = [0, 180000];
+  assert.equal(Math.round((90000 - scheduledAt(0.5, dep, arr)) / 1000), 0); // half way at 06:51:30: on time
+  assert.equal(delayAt(1, dep, 300000, arr), 0); // waiting there for 07:00: on time
+  const p = tripProgress({ stops: [{ name: 'a', scheduledMs: 0, actualMs: 0, platformId: 1, order: 1 }, { name: 'b', scheduledMs: 600000, arrivalMs: 180000, actualMs: null, platformId: 2, order: 2 }, { name: 'c', scheduledMs: 720000, actualMs: null, platformId: 3, order: 3 }], delaySeconds: 0 }, { boardingPlatformIds: [1] }, 60000);
+  assert.equal(p.nextStopName, 'b');
+  assert.equal(p.secondsToNext, 120); // to the arrival, not to 07:00
+  console.log('ok EM-0148 web: a bus waiting at a stop is measured against its arrival');
 }
