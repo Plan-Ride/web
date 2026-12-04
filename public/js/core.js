@@ -1,5 +1,6 @@
 // Shared helpers for the web client: DOM, storage, API, formatting, sheets, logs.
 import { t, lang } from './i18n.js';
+import { learnClock } from './logic.js';
 
 export const VERSION = '2.20.0';
 export const $ = (sel, root = document) => root.querySelector(sel);
@@ -32,6 +33,7 @@ export const store = {
 // ------------------------------------------------------------------ API
 export async function api(path, body, { method } = {}) {
   let res;
+  const sentAt = Date.now();
   try {
     res = await fetch(path, body === undefined && !method
       ? {}
@@ -40,6 +42,7 @@ export async function api(path, body, { method } = {}) {
     log('W', 'network', path, err.message);
     return { ok: false, status: 0, json: { error: 'offline' } };
   }
+  learnClock(res.headers.get('Date'), sentAt, Date.now());
   let json = {};
   try { json = await res.json(); } catch { /* empty */ }
   if (!res.ok) log('W', path, res.status, json.error || '');

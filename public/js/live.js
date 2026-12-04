@@ -3,7 +3,7 @@ import { t, lang, loadingHtml } from './i18n.js';
 import { $, $$, esc, api, apiJson, store, config, clock, countdown, delayChip, delayInfo, plate, kindIcon, kindPlate, toast, openSheet, openPage, closeOverlay, log } from './core.js';
 import { openSubmit } from './submit.js';
 import { cityTown } from './fares.js';
-import { plateLine, scheduledAt, tripProgress, usualNow, catchEstimate, communityKey, distanceMeters, readableStop, lineNumber, snapToRoute, referenceAt, delayAt, arrivals, nextCheckMs, stopPassDetector, earliestBoardingMs, LIVE_GPS_BEFORE_MS, RIDER_GPS_MAX_M, plannerLeg, localToEpoch, todayLocal, lineKind } from './logic.js';
+import { plateLine, scheduledAt, tripProgress, usualNow, catchEstimate, communityKey, distanceMeters, readableStop, lineNumber, snapToRoute, referenceAtStop, delayAt, arrivals, hubNow, nextCheckMs, stopPassDetector, earliestBoardingMs, LIVE_GPS_BEFORE_MS, RIDER_GPS_MAX_M, plannerLeg, localToEpoch, todayLocal, lineKind } from './logic.js';
 
 /** Helping with bus positions: 'off' | 'buttons' | 'auto' (earlier versions had an on/off switch). */
 export const communityMode = () => store.get('communityMode', store.get('communityOn', false) ? 'buttons' : 'off');
@@ -154,7 +154,7 @@ async function refreshBoard() {
   if (!board) return;
   const r = await api('/api/live/departures', { platformIds: board.stop.platforms.map((p) => p.id), stopId: board.stop.id });
   if (live.board !== board) return;
-  Object.assign(board, r.ok ? { departures: r.json, error: false, updatedAt: Date.now() } : { error: true }, { loading: false });
+  Object.assign(board, r.ok ? { departures: r.json, error: false, updatedAt: hubNow() } : { error: true }, { loading: false });
   renderBoard();
   if (!document.hidden) live.boardTimer = setTimeout(refreshBoard, BOARD_REFRESH_MS);
 }
@@ -164,7 +164,7 @@ function renderBoard() {
   const b = live.board;
   if (!root || !b) return;
   const fav = favIds().includes(b.stop.id);
-  const now = Date.now();
+  const now = hubNow();
   const rows = b.departures.map((d, i) => {
     const secs = Math.round((d.departsAtMs - now) / 1000);
     const hl = b.highlight && d.line === b.highlight.line && clock(d.departsAtMs - (d.delaySeconds || 0) * 1000) === b.highlight.time;
@@ -214,14 +214,14 @@ export async function renderPreview(el) {
   const cards = `<div class="section-label"><span>${esc(stops[0].name)}</span><button class="text-btn" data-preview-stop="${stops[0].id}">${t('all_departures')}</button></div>
     <div class="next-cards">${first.map((d, i) => `<button class="next-card ${i === 0 ? 'first' : ''}" data-preview-stop="${stops[0].id}">${plate(d.line)}
       <span class="next-dest">${esc(d.destination)}</span>
-      <strong class="next-time">${d.fromTimetable ? clock(d.departsAtMs) : esc(countdown((d.departsAtMs - Date.now()) / 1000))}</strong>
+      <strong class="next-time">${d.fromTimetable ? clock(d.departsAtMs) : esc(countdown((d.departsAtMs - hubNow()) / 1000))}</strong>
       <span class="next-sub">${d.fromTimetable ? esc(d.operator || t('timetable')) : delayChip(d.delaySeconds)}</span></button>`).join('') || `<p class="hint pad">${t('board_empty')}</p>`}</div>`;
   el.innerHTML = cards + (stops.length > 1 ? `<h2 class="section-label">${t('favourites')}</h2>` : '') + stops.slice(1).map((stop, n) => {
     const i = n + 1;
     const deps = boards[i].ok ? boards[i].json.slice(0, 3) : [];
     return `<button class="preview-board" data-preview-stop="${stop.id}"><span class="preview-name">${esc(stop.name)}</span>
       <ul class="board compact">${deps.map((d) => `<li><div class="departure">${kindIcon(lineKind(d.line, d.group, d.vehicle), 22)}${kindPlate(d.line, lineKind(d.line, d.group, d.vehicle))}<span class="dep-main"><span class="dep-dest">${esc(d.destination)}</span><span class="dep-sub">${d.fromTimetable ? `<span class="hint small">${esc(d.operator || t('timetable'))}</span>` : delayChip(d.delaySeconds)}</span></span>
-      <span class="dep-time"><strong>${esc(countdown((d.departsAtMs - Date.now()) / 1000))}</strong><span>${clock(d.departsAtMs)}</span></span></div></li>`).join('') || `<li class="hint small">${t('board_empty')}</li>`}</ul></button>`;
+      <span class="dep-time"><strong>${esc(countdown((d.departsAtMs - hubNow()) / 1000))}</strong><span>${clock(d.departsAtMs)}</span></span></div></li>`).join('') || `<li class="hint small">${t('board_empty')}</li>`}</ul></button>`;
   }).join('');
 }
 
@@ -241,12 +241,12 @@ export function openFollowed() {
 
 /** EM-0110: a followed city bus left the rider's stop with them on it: kept 3 hours, one per trip (key). */
 function addCityRide(town, boardedMs, key) {
-  const now = Date.now();
+  const now = hubNow();
   const kept = (store.get('cityRides', []) || []).filter((r) => now - r[1] < 3 * 3600000 && r[2] !== key);
   store.set('cityRides', [...kept, [town, boardedMs, key]]);
 }
 /** The city buses ridden in the last 3 hours, for the planner's prices (heldTicket in fares.js). */
-export const cityRides = () => (store.get('cityRides', []) || []).filter((r) => Date.now() - r[1] < 3 * 3600000).map(([town, boardedMs]) => ({ town, boardedMs }));
+export const cityRides = () => (store.get('cityRides', []) || []).filter((r) => hubNow() - r[1] < 3 * 3600000).map(([town, boardedMs]) => ({ town, boardedMs }));
 
 // EM-0095: getting on and off, told apart by an icon as well as the colour.
 const ON_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 7 9.6 8.4l2.6 2.6H2v2h10.2l-2.6 2.6L11 17l5-5-5-5zm9 12h-8v2h8c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2h-8v2h8v14z"/></svg>';
@@ -302,7 +302,7 @@ async function loadTrip(ref, { withCoordinates = false } = {}) {
   // hint only ("Usually ~4 min late"); 2.17.2 shifted every stop by it, which read as a real delay.
   if (!pooled) return detail;
   detail.community = pooled;
-  if (pooled.source === 'gps' && Date.now() - pooled.updatedAt < 3 * 60000) {
+  if (pooled.source === 'gps' && hubNow() - pooled.updatedAt < 3 * 60000) {
     Object.assign(detail, { delaySeconds: pooled.delaySeconds, positionSource: 'riderGps' });
   } else if (detail.positionSource !== 'busGps') {
     Object.assign(detail, { delaySeconds: pooled.delaySeconds, positionSource: 'riders' });
@@ -507,7 +507,7 @@ async function openBusMap(ref, detail, alightOrder) {
   };
   // People sharing by a code: the sharer (here as the receiver), or those this phone shares its followed bus with.
   const people = () => {
-    const fresh = (q) => q && Date.now() - q.at * 1000 < 5 * 60000;
+    const fresh = (q) => q && hubNow() - q.at * 1000 < 5 * 60000;
     const list = [];
     if (incoming && fresh(sharePositions[incoming.claimId])) list.push([incoming.label.split(' · ')[0], sharePositions[incoming.claimId]]);
     if (sameRef(follow?.ref, ref)) for (const sh of store.get('sharesOut', [])) if (fresh(sharePositions[sh.id])) list.push([sh.name, sharePositions[sh.id]]);
@@ -574,7 +574,7 @@ function renderTripSheet(body = $('#sheet .sheet-body')) {
       const passed = i < p.nextIndex, next = i === p.nextIndex, isAlight = stop.order === alight, isBoard = !isAlight && stop.order === board;
       const exp = p.expected[i];
       const shift = (stop.actualMs != null || detail.delaySeconds != null) && clock(exp) !== clock(stop.scheduledMs);
-      return `<li class="${passed ? 'passed' : ''} ${next ? 'next' : ''} ${isAlight ? 'alight' : ''} ${isBoard ? 'boarding' : ''}">
+      return `<li class="${passed ? 'passed' : ''} ${next ? 'next' : ''} ${i === p.atStopIndex ? 'at' : ''} ${isAlight ? 'alight' : ''} ${isBoard ? 'boarding' : ''}">
         <button ${!passed ? `data-alight="${stop.order}"` : 'disabled'}>
           <span class="dot"></span><span class="stop-name">${esc(stop.name)}${isAlight ? `<small class="mark">${OFF_ICON}${t('your_stop')}</small>` : ''}${isBoard ? `<small class="mark">${ON_ICON}${t('your_board')}</small>` : ''}${stop.goesOnAs ? `<small>${esc(t('goes_on_as', stop.goesOnAs))}</small>` : ''}${stop.platform ? `<small class="stop-pf">${esc(t('platform', stop.platform))}</small>` : ''}</span>
           <span class="stop-time">${shift ? `<s>${clock(stop.scheduledMs)}</s>${clock(exp)}` : clock(stop.scheduledMs)}</span></button></li>`;
@@ -689,9 +689,9 @@ function saveFollow() {
 const drive = { seconds: null, at: 0, from: null };
 function askDrive(fix) {
   const moved = !drive.from || distanceMeters(fix.latitude, fix.longitude, drive.from.latitude, drive.from.longitude) > 300;
-  if (!moved && Date.now() - drive.at < 180000) return;
+  if (!moved && hubNow() - drive.at < 180000) return;
   drive.from = fix;
-  drive.at = Date.now();
+  drive.at = hubNow();
   apiJson(`/api/live/drive?from=${fix.latitude.toFixed(3)},${fix.longitude.toFixed(3)}&to=${stopCoords.lat.toFixed(4)},${stopCoords.lon.toFixed(4)}`)
     .then((r) => { drive.seconds = r.seconds; }).catch(() => {});
 }
@@ -714,7 +714,7 @@ function leavesMs(f) {
   const m = /(\d{1,2}):(\d{2})/.exec(f.leaves || '');
   if (m) return localToEpoch(day.year, day.month, day.day, +m[1], +m[2]);
   if (f.ref?.plannedSecondOfDay >= 0) return localToEpoch(day.year, day.month, day.day, 0, 0) + f.ref.plannedSecondOfDay * 1000;
-  return Date.now();
+  return hubNow();
 }
 
 // 2.18.0 (EM-0100, EM-0101): following another bus no longer replaces the one followed. The one leaving first is
@@ -797,7 +797,7 @@ export function startFollow(args, { replace = false } = {}) {
     ref, boardingPlatformIds, alightOrder, detail, nextLegs, toStop, arrives, leaves, leavesAt, fromStop: args.fromStop || '',
     // New random id per bus, so reports can't be linked across trips. (randomUUID is missing on older iOS.)
     reporter: [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''),
-    localDelay: null, pushId: null, startedAt: Date.now(), note: '',
+    localDelay: null, pushId: null, startedAt: hubNow(), note: '',
   };
   stopCoords = null;
   saveFollow();
@@ -850,7 +850,7 @@ function effectiveDetail(f) {
   // EM-0096: a delay really measured replaces the guess from earlier days, at every stop.
   // EM-0104: on the bus, what this phone measured stays for 5 min: emHUB's pooled answer to the phone's own "arrived"
   // report is newer, but counts an early bus as on time, and the card fell back to "on time" at every stop.
-  const mine = f.localDelay?.fromGps && Date.now() - f.localDelay.at <= 5 * 60000;
+  const mine = f.localDelay?.fromGps && hubNow() - f.localDelay.at <= 5 * 60000;
   if (f.localDelay && (mine || f.localDelay.at >= (d.community?.updatedAt || 0))) {
     return { ...d, delaySeconds: f.localDelay.seconds, positionSource: d.positionSource === 'history' ? 'timetable' : d.positionSource };
   }
@@ -862,10 +862,10 @@ async function followTick() {
   if (!follow) return;
   // EM-0093: a long trip (Dudince > Ružomberok, 3 h 07 min) is followed until an hour past its last stop's time.
   const endsAt = (follow.detail?.stops.at(-1)?.scheduledMs || 0) + 3600 * 1000;
-  if (Date.now() > Math.max(follow.startedAt + 3 * 3600 * 1000, endsAt)) return stopFollow();
+  if (hubNow() > Math.max(follow.startedAt + 3 * 3600 * 1000, endsAt)) return stopFollow();
   try {
     const detail = await loadTrip(follow.ref, { withCoordinates: communityMode() === 'auto' });
-    if (follow && detail.stops.length) { follow.detail = detail; follow.fetchedAt = Date.now(); follow.offlineSince = 0; }
+    if (follow && detail.stops.length) { follow.detail = detail; follow.fetchedAt = hubNow(); follow.offlineSince = 0; }
     // Journey legs from the planner learn where the user gets on and off from their trip link.
     if (follow && !follow.boardingPlatformIds?.length && detail.boardingOrder) {
       follow.boardingPlatformIds = [detail.boardingOrder];
@@ -880,7 +880,7 @@ async function followTick() {
   } catch (err) {
     log('W', 'follow', err.message);
     // 2.19.0: no connection: following goes on with what was last known (and the phone's GPS); the card says so.
-    if (follow && !navigator.onLine) follow.offlineSince ||= follow.fetchedAt || Date.now();
+    if (follow && !navigator.onLine) follow.offlineSince ||= follow.fetchedAt || hubNow();
   }
   if (!follow) return;
   const d = effectiveDetail(follow);
@@ -936,8 +936,8 @@ function checkWrongBus(coords, stops) {
   const fast = coords.speed != null && coords.speed >= WRONG_BUS_MPS;
   const far = fast && !snapToRoute(coords.latitude, coords.longitude, stops.map((s) => (s.lat != null ? [s.lat, s.lon] : null)), WRONG_BUS_M, null, riderRoads(follow.detail));
   offRouteFixes = far ? offRouteFixes + 1 : 0;
-  if (offRouteFixes) log('I', 'follow220', `wrong bus? ${offRouteFixes} fixes far off the route at ${coords.speed.toFixed(1)} m/s, at the stop ${seenAtBoardingAt ? Math.round((Date.now() - seenAtBoardingAt) / 1000) + ' s ago' : 'never'}`);
-  if (wrongBusSaid || offRouteFixes < WRONG_BUS_FIXES || !seenAtBoardingAt || Date.now() - seenAtBoardingAt > 30 * 60000) return;
+  if (offRouteFixes) log('I', 'follow220', `wrong bus? ${offRouteFixes} fixes far off the route at ${coords.speed.toFixed(1)} m/s, at the stop ${seenAtBoardingAt ? Math.round((hubNow() - seenAtBoardingAt) / 1000) + ' s ago' : 'never'}`);
+  if (wrongBusSaid || offRouteFixes < WRONG_BUS_FIXES || !seenAtBoardingAt || hubNow() - seenAtBoardingAt > 30 * 60000) return;
   wrongBusSaid = true;
   const line = follow.ref.line;
   toast(`${t('wrong_bus_title', line)} ${t('wrong_bus_body', line)}`);
@@ -958,8 +958,8 @@ let lastShareAt = 0;
 const sharePositions = {}; // the other side's last position, by share id / claim id
 function publishShare(c) {
   const out = store.get('sharesOut', []);
-  if (!out.length || Date.now() - lastShareAt < 20000 || c?.latitude == null) return;
-  lastShareAt = Date.now();
+  if (!out.length || hubNow() - lastShareAt < 20000 || c?.latitude == null) return;
+  lastShareAt = hubNow();
   for (const sh of out) {
     outSockets[sh.id] ??= shareSocket('owner', sh.id, sh.token, (m) => {
       if (m.type === 'position') sharePositions[sh.id] = m.position;
@@ -972,7 +972,7 @@ function publishShare(c) {
   }
 }
 function shareTick() {
-  if (!store.get('sharesOut', []).length || Date.now() - lastShareAt < 60000 || !('geolocation' in navigator)) return;
+  if (!store.get('sharesOut', []).length || hubNow() - lastShareAt < 60000 || !('geolocation' in navigator)) return;
   navigator.geolocation.getCurrentPosition((pos) => publishShare(pos.coords), () => {}, { maximumAge: 30000, timeout: 20000 });
 }
 
@@ -983,11 +983,11 @@ function updateLocation(p) {
   if (!p.onBoard) findStopCoords(p);
   const toStop = () => (fix?.latitude != null && stopCoords?.lat != null ? distanceMeters(fix.latitude, fix.longitude, stopCoords.lat, stopCoords.lon) : null);
   const nearStop = stopCoords?.none || (toStop() ?? Infinity) <= NEAR_STOP_M;
-  const inWindow = Date.now() >= earliestBoarding(p) - LIVE_GPS_BEFORE_MS;
+  const inWindow = hubNow() >= earliestBoarding(p) - LIVE_GPS_BEFORE_MS;
   if (auto && (p.onBoard || leftOnBus || (inWindow && nearStop))) return startRiderWatch();
   if (riderWatch != null) { navigator.geolocation.clearWatch(riderWatch); riderWatch = null; }
-  if (p.onBoard || Date.now() < nextFixAt) return;
-  nextFixAt = Date.now() + 60000; // until this check answers
+  if (p.onBoard || hubNow() < nextFixAt) return;
+  nextFixAt = hubNow() + 60000; // until this check answers
   navigator.geolocation.getCurrentPosition((pos) => {
     fix = pos.coords;
     publishShare(pos.coords);
@@ -1000,7 +1000,7 @@ function updateLocation(p) {
       checkIndex = hit.index;
     }
     const m = toStop();
-    nextFixAt = Date.now() + (m == null ? 60000 : nextCheckMs(m));
+    nextFixAt = hubNow() + (m == null ? 60000 : nextCheckMs(m));
     renderAllFollowSlots();
   }, (err) => { if (err.code === 1) fix = { denied: true }; renderAllFollowSlots(); },
   { enableHighAccuracy: true, maximumAge: 20000, timeout: 20000 });
@@ -1087,14 +1087,14 @@ function onRiderFix(pos) {
   if (pos.coords.accuracy > 50) return;
   const p = tripProgress(effectiveDetail(follow), follow);
   const bs = d.stops[p.boardingIndex ?? 0];
-  if (!p.onBoard && bs?.lat != null && distanceMeters(pos.coords.latitude, pos.coords.longitude, bs.lat, bs.lon) <= NEAR_STOP_M) seenAtBoardingAt = Date.now();
+  if (!p.onBoard && bs?.lat != null && distanceMeters(pos.coords.latitude, pos.coords.longitude, bs.lat, bs.lon) <= NEAR_STOP_M) seenAtBoardingAt = hubNow();
   checkWrongBus(pos.coords, d.stops);
   const hit = snapToRoute(pos.coords.latitude, pos.coords.longitude, d.stops.map((s) => (s.lat != null ? [s.lat, s.lon] : null)), RIDER_GPS_MAX_M, p.position, riderRoads(d));
   if (!hit) return;
   const moving = pos.coords.speed != null ? pos.coords.speed >= MOVING_MPS : lastRiderIndex >= 0 && hit.index > lastRiderIndex + 0.05;
   lastRiderIndex = Math.max(lastRiderIndex, hit.index);
   const boarding = p.boardingIndex ?? 0;
-  const now = Date.now();
+  const now = hubNow();
   const scheduled = d.stops.map((s) => s.scheduledMs);
   const arriving = arrivals(d.stops);
   const send = (stopIndex, scheduledMs, kind = 'gps') => {
@@ -1127,11 +1127,12 @@ function onRiderFix(pos) {
   // minutes to the next stop went up and down with every fix. The delay at the last stop stays, unless the bus is
   // clearly (a minute) later than that.
   // EM-0130: between stops (not at one) against where the timetable has the bus there: it isn't waiting for a departure.
-  const between = atStop ? delayAt(hit.index, scheduled, now, arriving) : Math.round((now - scheduledAt(hit.index, scheduled, arriving)) / 1000);
+  const between = atStop ? Math.trunc((now - referenceAtStop(nearest, scheduled, now)) / 1000) : Math.round((now - scheduledAt(hit.index, scheduled, arriving)) / 1000);
   follow.localDelay = { seconds: stopDelay != null && between - stopDelay < 60 ? stopDelay : between, at: now, fromGps: true };
   renderAllFollowSlots();
   if (now - lastRiderReportAt < 15000) return; // between stops: every 15 s
-  send(Math.min(Math.floor(hit.index), d.stops.length - 1), atStop ? referenceAt(hit.index, scheduled, now, arriving) : scheduledAt(hit.index, scheduled, arriving));
+  if (atStop) send(nearest, referenceAtStop(nearest, scheduled, now));
+  else send(Math.min(Math.floor(hit.index), d.stops.length - 1), scheduledAt(hit.index, scheduled, arriving));
 }
 
 function catchLine(d, p) {
@@ -1140,7 +1141,7 @@ function catchLine(d, p) {
   if (!fix || fix.accuracy > 300 || !stopCoords?.lat) return '';
   const known = knownPosition(d);
   if (!known && !store.get('catchTimetable', false)) return '';
-  const seconds = Math.trunc((earliestBoarding(p) - Date.now()) / 1000);
+  const seconds = Math.trunc((earliestBoarding(p) - hubNow()) / 1000);
   const meters = distanceMeters(fix.latitude, fix.longitude, stopCoords.lat, stopCoords.lon);
   const car = store.get('catchCar', false) && meters > 300;
   if (car) askDrive(fix);
@@ -1160,11 +1161,11 @@ async function report(index, leaving = false) {
   const stop = d?.stops[index];
   const key = d?.communityKey;
   if (!stop || !key || communityMode() !== 'buttons' || !config.hub) return;
-  if (leaving) follow.leavingAt = Date.now(); else follow.hereAt = Date.now();
+  if (leaving) follow.leavingAt = hubNow(); else follow.hereAt = hubNow();
   // At the stop before departure time: it waits, so that's on time, not early.
   const arrival = !leaving && index === tripProgress(d, follow).boardingIndex;
-  const seconds = Math.round((Date.now() - stop.scheduledMs) / 1000);
-  follow.localDelay = { seconds: arrival ? Math.max(0, seconds) : seconds, at: Date.now(), fromGps: false };
+  const seconds = Math.round((hubNow() - stop.scheduledMs) / 1000);
+  follow.localDelay = { seconds: arrival ? Math.max(0, seconds) : seconds, at: hubNow(), fromGps: false };
   follow.note = t('community_thanks');
   saveFollow();
   renderAllFollowSlots();
@@ -1229,14 +1230,14 @@ function crowdHtml(d, p) {
   const canReport = config.hub && d.communityKey && p.onBoard && !p.finished;
   if (!c && !canReport) return '';
   return `<div class="crowd">${c ? `<p><b>${esc(t('crowd_now', t(CROWD[Math.min(Math.max(c.level, 1), 3) - 1]), c.minutesAgo))}</b></p>` : ''}
-    ${canReport ? `<p class="hint small">${t(Date.now() - (follow.crowdAt || 0) < 300000 ? 'crowd_thanks' : 'crowd_title')}</p>
+    ${canReport ? `<p class="hint small">${t(hubNow() - (follow.crowdAt || 0) < 300000 ? 'crowd_thanks' : 'crowd_title')}</p>
       <div class="follow-actions">${CROWD.map((k, i) => `<button class="chip ${c?.level === i + 1 ? 'on' : ''}" data-crowd="${i + 1}">${t(k)}</button>`).join('')}</div>` : ''}</div>`;
 }
 
 async function reportCrowd(level) {
   const d = follow?.detail;
-  if (!d?.communityKey || Date.now() - (follow.crowdAt || 0) < 20000) return; // a double tap is one report
-  follow.crowdAt = Date.now();
+  if (!d?.communityKey || hubNow() - (follow.crowdAt || 0) < 20000) return; // a double tap is one report
+  follow.crowdAt = hubNow();
   const r = await apiJson('/api/hub/crowd', { tripKey: d.communityKey, reporter: follow.reporter, level }).catch(() => null);
   // EM-0086: not sent: say so and let the next tap try again.
   if (!r?.crowd) { if (follow) follow.crowdAt = 0; return toast(t('crowd_failed')); }
@@ -1270,8 +1271,8 @@ function sendEta() {
   // ponytail: a journey's later buses have only a clock time here; the link follows the bus ridden now
   const arrivalMs = s.actualMs || s.scheduledMs + (d.delaySeconds || 0) * 1000;
   const key = `${arrivalMs}|${d.delaySeconds || 0}`;
-  if (key === f.etaSent && Date.now() - (f.etaAt || 0) < 120000) return;
-  Object.assign(f, { etaSent: key, etaAt: Date.now() });
+  if (key === f.etaSent && hubNow() - (f.etaAt || 0) < 120000) return;
+  Object.assign(f, { etaSent: key, etaAt: hubNow() });
   api(`/api/hub/eta/${f.eta.id}`, { token: f.eta.token, arrivalMs, delaySeconds: d.delaySeconds || 0, line: f.ref.line });
 }
 
@@ -1285,7 +1286,8 @@ function followCardHtml() {
     : d.community && (d.positionSource === 'riderGps' || d.positionSource === 'riders') ? ridersText(d.community.reporters)
     : d.positionSource === 'history' ? t('history_estimate') : '';
 
-  const title = p.onBoard
+  const title = p.onBoard && p.leavesAtMs && p.currentStopName ? t('follow_leaves', p.currentStopName, clock(p.leavesAtMs))
+    : p.onBoard
     ? t('follow_next', p.nextStopName || d.destination, clock(p.nextExpectedMs))
     : t('follow_waiting', clock(p.boardingExpectedMs), p.boardingStopName);
   const then = f.nextLegs?.[0] ? t('journey_then', f.nextLegs[0].ref.line, f.nextLegs[0].ref.destination) : '';
@@ -1294,7 +1296,7 @@ function followCardHtml() {
     p.onBoard && p.alightStopName && t('follow_get_off', p.alightStopName),
     then,
   ].filter(Boolean).join(' · ');
-  const big = countdown(p.onBoard ? p.secondsToNext : p.secondsToBoarding);
+  const big = countdown(Math.max(0, Math.trunc((p.countdownMs - hubNow()) / 1000)));
   // Whole name ("Detva, aut.st."), shortened only when it would not fit on the button.
   const short = (n) => (n.length > 18 ? n.slice(0, 17).replace(/[, ]+$/, '') + '…' : n);
   let actions = '';
@@ -1317,7 +1319,8 @@ function followCardHtml() {
   // The card as Android has it: LIVE, share and close; the plate and where the bus goes; the countdown with what it counts
   // to; the delay; how far the bus is; your part of the line with the bus on it and its two ends.
   const live = isLive(d);
-  const caption = p.onBoard ? t('follow_until_next', p.nextStopName || d.destination) : t('follow_until_departure', p.boardingStopName || '');
+  const caption = p.onBoard && p.leavesAtMs && p.currentStopName ? t('follow_until_departure', p.currentStopName)
+    : p.onBoard ? t('follow_until_next', p.nextStopName || d.destination) : t('follow_until_departure', p.boardingStopName || '');
   const last = Math.max(1, d.stops.length - 1), start = Math.min(Math.max(p.boardingIndex ?? 0, 0), last - 1);
   const away = p.onBoard ? 0 : Math.ceil(start - p.position);
   const pill = d.positionSource === 'timetable' && d.history && store.get('predictShift', true) ? historyText(d).split(' (')[0]
@@ -1331,7 +1334,7 @@ function followCardHtml() {
     <div class="fc-count"><strong>${esc(big)}</strong><span>${esc(caption)}</span></div>
     ${pill ? `<span class="fc-pill${very ? ' very' : ''}">${esc(pill)}</span>` : ''}
     ${source ? `<p class="fc-note">${esc(source)}</p>` : ''}
-    ${f.offlineSince ? `<p class="fc-note">${esc(t('p2p_offline', Math.max(0, Math.round((Date.now() - f.offlineSince) / 60000))))}</p>` : ''}
+    ${f.offlineSince ? `<p class="fc-note">${esc(t('p2p_offline', Math.max(0, Math.round((hubNow() - f.offlineSince) / 60000))))}</p>` : ''}
     ${away > 0 ? `<p class="fc-away">${esc(t(away === 1 ? 'follow_stops_away_1' : away < 5 ? 'follow_stops_away_few' : 'follow_stops_away', away))}</p>` : ''}
     ${!p.onBoard ? boardingHtml(d, p) : ''}
     ${fcTrack(d, p, live)}
@@ -1409,7 +1412,7 @@ function paintFollow(el) {
   el.style.setProperty('--mood2', `color-mix(in srgb, ${target} ${Math.max(0, share - 15)}%, color-mix(in srgb, var(--accent) 80%, #fff))`);
   el.style.setProperty('--deep', `color-mix(in srgb, ${mood} 70%, #000)`);
   el.style.setProperty('--drift', `${drift.toFixed(2)}s`);
-  el.style.setProperty('--drift-at', `${(-(Date.now() / 1000) % (2 * drift)).toFixed(2)}s`);
+  el.style.setProperty('--drift-at', `${(-(hubNow() / 1000) % (2 * drift)).toFixed(2)}s`);
 }
 
 const slots = new Set();

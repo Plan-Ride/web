@@ -317,3 +317,26 @@ console.log('ok');
   assert.equal(p.secondsToNext, 120); // to the arrival, not to 07:00
   console.log('ok EM-0148 web: a bus waiting at a stop is measured against its arrival');
 }
+
+{
+  // 2.20.0: EM-0150, a bus waiting 17 % of a short hop past Kozáčeka (leaves 07:00) at 06:54 is at it: on time, not 6 min early.
+  const { referenceAtStop, learnClock, hubNow, clockOffset } = await import('./public/js/logic.js');
+  const dep = [0, 300000, 420000];
+  assert.ok(delayAt(1.17, dep, 240000) < -50);
+  assert.equal(referenceAtStop(1, dep, 240000), 240000);
+  assert.equal(referenceAtStop(1, dep, 330000), 300000);
+  // Waiting on board at S1 (leaves T+10 min) at T+2 min: the countdown runs to it leaving.
+  const T = 1_800_000_000_000, stops = [0, 10, 20, 30].map((m, i) => ({ name: 'S' + i, order: i + 1, platformId: i + 1, scheduledMs: T + m * 60000, arrivalMs: T + (i === 1 ? 1 : m) * 60000 }));
+  const p = tripProgress({ stops, delaySeconds: 0 }, { boardingPlatformIds: [1], alightOrder: 4 }, T + 2 * 60000);
+  assert.equal(p.atStopIndex, 1);
+  assert.equal(p.leavesAtMs, T + 10 * 60000);
+  assert.equal(p.countdownMs, T + 10 * 60000);
+  // The phone's clock 2 minutes fast: the server's Date header sets it right; a slow answer isn't counted.
+  const server = Date.UTC(2026, 11, 4, 7), phone = server + 120000, header = new Date(server).toUTCString();
+  for (let i = 0; i < 3; i++) learnClock(header, phone - 100, phone + 100);
+  assert.equal(clockOffset(), -119500);
+  learnClock(header, phone, phone + 20000);
+  assert.equal(clockOffset(), -119500);
+  assert.ok(Math.abs(hubNow() - (Date.now() - 119500)) < 50);
+  console.log('ok 2.20.0: at a stop, waiting countdown, server clock');
+}

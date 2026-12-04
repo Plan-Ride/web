@@ -155,9 +155,32 @@ export function scheduledAt(index, scheduledMs, arrivalMs = scheduledMs) {
   return scheduledMs[i] + Math.round((reach - scheduledMs[i]) * frac);
 }
 
+let clockOffsetMs = 0;
+const clockSamples = [];
+/** Now by the server's clock (2.20.0): against the timetable a phone 2 minutes fast saw every bus 2 minutes late. */
+export const hubNow = () => Date.now() + clockOffsetMs;
+/** A server answer's Date header, the request sent at sentAt and answered at gotAt: the median of the last 5. */
+export function learnClock(dateHeader, sentAt, gotAt) {
+  const server = Date.parse(dateHeader || '');
+  if (!Number.isFinite(server) || gotAt - sentAt > 10000) return;
+  const sample = server + 500 - Math.round((sentAt + gotAt) / 2); // the header is cut to the second
+  if (Math.abs(sample) > 7 * 86400000) return;
+  clockSamples.push(sample);
+  if (clockSamples.length > 5) clockSamples.shift();
+  const median = [...clockSamples].sort((a, b) => a - b)[clockSamples.length >> 1];
+  if (Math.abs(median - clockOffsetMs) >= 1500) clockOffsetMs = median;
+}
+export const clockOffset = () => clockOffsetMs;
+
+/**
+ * EM-0150: a bus within a stop's area is at that stop, however far past its point (waiting 17 % of a short hop on it
+ * counted as gone and looked 6 minutes early). Late once its departure has gone, never early: it waits.
+ */
+export const referenceAtStop = (stop, scheduledMs, now = hubNow()) => (scheduledMs[stop] != null ? Math.min(now, scheduledMs[stop]) : now);
+
 // Timetable times are departures: behind them the bus is late, but it is early only once it
 // has left a stop before that stop's time (a bus waiting at a stop early just waits).
-export function referenceAt(index, scheduledMs, now = Date.now(), arrivalMs = scheduledMs) {
+export function referenceAt(index, scheduledMs, now = hubNow(), arrivalMs = scheduledMs) {
   const at = scheduledAt(index, scheduledMs, arrivalMs);
   if (now >= at || !scheduledMs.length) return at;
   const left = Math.floor(index - 0.1); // a little past a stop still counts as at it
@@ -165,7 +188,7 @@ export function referenceAt(index, scheduledMs, now = Date.now(), arrivalMs = sc
   return Math.max(now, scheduledMs[Math.min(left, scheduledMs.length - 1)]);
 }
 
-export const delayAt = (index, scheduledMs, now = Date.now(), arrivalMs = scheduledMs) => Math.trunc((now - referenceAt(index, scheduledMs, now, arrivalMs)) / 1000);
+export const delayAt = (index, scheduledMs, now = hubNow(), arrivalMs = scheduledMs) => Math.trunc((now - referenceAt(index, scheduledMs, now, arrivalMs)) / 1000);
 
 export function distanceMeters(lat1, lon1, lat2, lon2) {
   const rad = Math.PI / 180;
@@ -185,7 +208,7 @@ export function usualAt(history, i) {
 }
 
 /** Where the bus is by the timetable at `now`: between two stops, the average of what they usually are. */
-export function usualNow(history, stops, now = Date.now()) {
+export function usualNow(history, stops, now = hubNow()) {
   let k = -1;
   stops.forEach((s, i) => { if (s.scheduledMs <= now) k = i; });
   if (k < 0) return usualAt(history, 0);
@@ -196,7 +219,7 @@ export function usualNow(history, stops, now = Date.now()) {
 /** The delay to count at stop i: from earlier days that stop's own, else the one delay known for the bus. */
 export const delayAtStop = (detail, i) => (detail.positionSource === 'history' && detail.history ? usualAt(detail.history, i) : detail.delaySeconds || 0);
 
-export function tripProgress(detail, trip, now = Date.now()) {
+export function tripProgress(detail, trip, now = hubNow()) {
   const stops = detail.stops;
   const expected = stops.map((s, i) => s.actualMs ?? s.scheduledMs + delayAtStop(detail, i) * 1000);
   // EM-0148: when the bus gets to each stop (differs where it waits there).
@@ -225,6 +248,8 @@ export function tripProgress(detail, trip, now = Date.now()) {
   const atIndex = nextIndex < stops.length && now >= reach[nextIndex] - 60000 ? nextIndex : null;
   const shownNext = atIndex != null ? atIndex + 1 : nextIndex;
   const nextMs = reach[shownNext] ?? reach[reach.length - 1] ?? now;
+  // EM-0150: on board and the bus waits at a stop more than a minute more: the countdown runs to it leaving.
+  const leavesAtMs = onBoard && atIndex != null && atIndex < endIndex && expected[atIndex] > now + 60000 ? expected[atIndex] : null;
   return {
     onBoard,
     finished: nextIndex > endIndex,
@@ -238,6 +263,9 @@ export function tripProgress(detail, trip, now = Date.now()) {
     nextStopName: stops[shownNext]?.name ?? null,
     nextExpectedMs: nextMs,
     secondsToNext: Math.max(0, Math.trunc((nextMs - now) / 1000)),
+    atStopIndex: atIndex,
+    leavesAtMs,
+    countdownMs: onBoard ? leavesAtMs ?? nextMs : boardingMs,
     alightIndex,
     alightStopName: alightIndex != null ? stops[alightIndex].name : null,
     nextIsAlight: alightIndex != null && nextIndex === alightIndex,
